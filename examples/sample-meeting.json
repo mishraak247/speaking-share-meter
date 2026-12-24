@@ -1,0 +1,14 @@
+{
+  "participants": [
+    {"id": "asha", "name": "Asha", "role": "facilitator"},
+    {"id": "ravi", "name": "Ravi", "role": "presenter"},
+    {"id": "meera", "name": "Meera", "role": "participant"},
+    {"id": "kabir", "name": "Kabir", "role": "participant"}
+  ],
+  "turns": [
+    {"speakerId": "ravi", "start": 0, "end": 420},
+    {"speakerId": "asha", "start": 420, "end": 480},
+    {"speakerId": "ravi", "start": 480, "end": 660},
+    {"speakerId": "meera", "start": 660, "end": 720}
+  ]
+}

@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Speaking Share Meter — who actually talked in this meeting?</title>
+<meta name="description" content="Tap-timing speaking-share meter for meetings: role-weighted fair share, dominance factor, effective speakers, invite-next prompt. No recording, local only, EN/HI/MR.">
+<style>
+:root{--bg:#0f1420;--card:#1a2233;--text:#f2f5fa;--muted:#b9c4d6;--accent:#ffb020;--good:#2fbf71;--bad:#ff6b5e;--line:#33415c}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;background:var(--bg);color:var(--text);line-height:1.5}
+main{max-width:880px;margin:0 auto;padding:24px 16px 64px}
+h1{font-size:2rem;margin:.2em 0}.tagline{color:var(--muted);max-width:62ch}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin:16px 0}
+.pads{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+.pad{border:2px solid var(--line);background:#121a2a;color:var(--text);border-radius:12px;padding:18px 10px;font-size:1.05rem;cursor:pointer;min-height:84px}
+.pad[aria-pressed="true"]{border-color:var(--accent);background:#2a2110}
+.pad small{display:block;color:var(--muted)}
+button.action,select,input{background:#121a2a;color:var(--text);border:1px solid var(--line);border-radius:8px;padding:9px 12px;font:inherit}
+button.action{cursor:pointer}button:focus-visible,.pad:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:8px 0}
+.bar{height:18px;background:#121a2a;border-radius:9px;position:relative;margin:4px 0 12px;overflow:visible}
+.fill{height:100%;background:var(--accent);border-radius:9px;min-width:0}
+.fairmark{position:absolute;top:-3px;bottom:-3px;width:3px;background:var(--text)}
+.stamp{display:inline-block;border:3px solid var(--accent);color:var(--accent);border-radius:8px;padding:6px 14px;font-weight:800;letter-spacing:.04em;transform:rotate(-1.5deg)}
+.stamp.balanced{border-color:var(--good);color:var(--good)}
+.stamp.one-voice-dominates{border-color:var(--bad);color:var(--bad)}
+.muted{color:var(--muted)} .invite{font-size:1.15rem}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<main>
+  <div class="row" style="justify-content:space-between">
+    <h1 id="title">Speaking Share Meter</h1>
+    <label>Language
+      <select id="lang" aria-label="Language">
+        <option value="en">English</option><option value="hi">हिन्दी</option><option value="mr">मराठी</option>
+      </select>
+    </label>
+  </div>
+  <p class="tagline" id="tagline"></p>
+
+  <section class="card" aria-labelledby="people-h">
+    <h2 id="people-h">People &amp; roles</h2>
+    <div id="people"></div>
+    <div class="row">
+      <button class="action" id="add"></button>
+      <button class="action" id="sample"></button>
+    </div>
+  </section>
+
+  <section class="card">
+    <p id="tapHint"></p>
+    <div class="pads" id="pads" role="group" aria-label="Who is speaking now"></div>
+    <div class="row">
+      <button class="action" id="silence"></button>
+      <button class="action" id="reset"></button>
+      <button class="action" id="copy"></button>
+      <span class="muted" id="clock" aria-live="off"></span>
+    </div>
+  </section>
+
+  <section class="card" aria-live="polite">
+    <p><span class="stamp" id="stamp"></span></p>
+    <p class="invite" id="invite"></p>
+    <p class="muted" id="stats"></p>
+    <div id="bars"></div>
+    <p class="muted" id="honest"></p>
+  </section>
+</main>
+<script type="module">
+import { analyze, formatClock, summaryText } from './src/core.mjs';
+import { STRINGS } from './src/i18n.mjs';
+
+const $ = (id) => document.getElementById(id);
+let lang = localStorage.getItem('ssm-lang') || 'en';
+let people = JSON.parse(localStorage.getItem('ssm-people') || 'null') || [
+  { id: 'p1', name: 'Asha', role: 'facilitator' },
+  { id: 'p2', name: 'Ravi', role: 'presenter' },
+  { id: 'p3', name: 'Meera', role: 'participant' },
+  { id: 'p4', name: 'Kabir', role: 'participant' },
+];
+let turns = JSON.parse(localStorage.getItem('ssm-turns') || '[]');
+let current = null; // {speakerId, sinceEpochMs, baseSeconds}
+let sessionStart = turns.length ? Date.now() - 0 : null;
+
+const elapsedBase = () => turns.reduce((m, t) => Math.max(m, t.end), 0);
+function liveTurns() {
+  if (!current) return turns;
+  const dur = (Date.now() - current.since) / 1000;
+  return [...turns, { speakerId: current.speakerId, start: current.base, end: current.base + dur }];
+}
+function stopCurrent() {
+  if (!current) return;
+  const dur = (Date.now() - current.since) / 1000;
+  if (dur >= 0.5) turns.push({ speakerId: current.speakerId, start: current.base, end: current.base + dur });
+  current = null;
+  save();
+}
+function save() {
+  localStorage.setItem('ssm-people', JSON.stringify(people));
+  localStorage.setItem('ssm-turns', JSON.stringify(turns));
+  localStorage.setItem('ssm-lang', lang);
+}
+function t(key) { return STRINGS[lang][key] || STRINGS.en[key] || key; }
+
+function renderPeople() {
+  $('people').innerHTML = '';
+  people.forEach((p, i) => {
+    const row = document.createElement('div'); row.className = 'row';
+    row.innerHTML = `<input aria-label="${t('name')}" value="${p.name.replace(/"/g, '&quot;')}" size="14">
+      <select aria-label="${t('role')}">${['presenter','participant','facilitator','observer']
+        .map((r) => `<option value="${r}" ${r === p.role ? 'selected' : ''}>${t(r)}</option>`).join('')}</select>
+      <button class="action" type="button">${t('remove')}</button>`;
+    row.querySelector('input').addEventListener('change', (e) => { p.name = e.target.value || p.id; save(); render(); });
+    row.querySelector('select').addEventListener('change', (e) => { p.role = e.target.value; save(); render(); });
+    row.querySelector('button').addEventListener('click', () => {
+      if (people.length <= 2) return;
+      stopCurrent();
+      people = people.filter((x) => x.id !== p.id);
+      turns = turns.filter((x) => x.speakerId !== p.id);
+      save(); renderPeople(); render();
+    });
+    $('people').appendChild(row);
+  });
+}
+
+function render() {
+  document.documentElement.lang = lang;
+  $('title').textContent = t('title');
+  $('tagline').textContent = t('tagline');
+  $('tapHint').textContent = t('tapHint');
+  $('add').textContent = t('addPerson');
+  $('sample').textContent = t('sample');
+  $('silence').textContent = t('silence');
+  $('reset').textContent = t('reset');
+  $('copy').textContent = t('copy');
+  $('honest').textContent = t('honest');
+  $('lang').value = lang;
+
+  const result = analyze(people, liveTurns());
+  const byId = new Map(result.people.map((p) => [p.id, p]));
+  $('pads').innerHTML = '';
+  people.forEach((p, i) => {
+    const s = byId.get(p.id);
+    const b = document.createElement('button');
+    b.className = 'pad'; b.type = 'button';
+    b.setAttribute('aria-pressed', String(current?.speakerId === p.id));
+    b.innerHTML = `${p.name}<small>${formatClock(s.talkSeconds)} · ${(s.share * 100).toFixed(0)}% · key ${i + 1}</small>`;
+    b.addEventListener('click', () => {
+      if (current?.speakerId === p.id) stopCurrent();
+      else { stopCurrent(); current = { speakerId: p.id, since: Date.now(), base: elapsedBase() }; }
+      render();
+    });
+    $('pads').appendChild(b);
+  });
+  const stamp = $('stamp');
+  stamp.textContent = t(result.verdict);
+  stamp.className = `stamp ${result.verdict}`;
+  const invite = result.inviteNextId ? byId.get(result.inviteNextId) : null;
+  $('invite').textContent = invite && result.verdict !== 'balanced'
+    ? `→ ${t('inviteNext')}: ${invite.name}` : '';
+  $('stats').textContent = `${formatClock(result.talkSeconds)} ${t('talk')} · ` +
+    `${t('effective')}: ${result.effectiveSpeakers.toFixed(1)} / ${people.length} · Gini ${result.gini.toFixed(2)}`;
+  $('clock').textContent = current ? `● ${byId.get(current.speakerId).name}` : '';
+  $('bars').innerHTML = result.people.map((p) => `
+    <div>${p.name} — ${(p.share * 100).toFixed(0)}% (${t('fair')} ${(p.fairShare * 100).toFixed(0)}%, ${p.turns} ${t('turns')})</div>
+    <div class="bar"><div class="fill" style="width:${(p.share * 100).toFixed(1)}%"></div>
+    <div class="fairmark" style="left:${(p.fairShare * 100).toFixed(1)}%" title="${t('fair')}"></div></div>`).join('');
+  return result;
+}
+
+$('add').addEventListener('click', () => {
+  const n = people.length + 1;
+  people.push({ id: `p${Date.now()}`, name: `Person ${n}`, role: 'participant' });
+  save(); renderPeople(); render();
+});
+$('sample').addEventListener('click', () => {
+  stopCurrent();
+  const [a, b, c, d] = people;
+  turns = [
+    { speakerId: b.id, start: 0, end: 420 }, { speakerId: a.id, start: 420, end: 480 },
+    { speakerId: b.id, start: 480, end: 660 }, { speakerId: c.id, start: 660, end: 720 },
+  ];
+  if (!d) turns = turns.slice(0, 3);
+  save(); render();
+});
+$('silence').addEventListener('click', () => { stopCurrent(); render(); });
+$('reset').addEventListener('click', () => { current = null; turns = []; save(); render(); });
+$('copy').addEventListener('click', async () => {
+  const result = analyze(people, liveTurns());
+  await navigator.clipboard.writeText(summaryText(result, { invite: t('inviteNext'), verdict: t('verdict') }));
+  $('copy').textContent = '✓';
+  setTimeout(render, 1200);
+});
+$('lang').addEventListener('change', (e) => { lang = e.target.value; save(); renderPeople(); render(); });
+document.addEventListener('keydown', (e) => {
+  if (e.target.matches('input,select,textarea')) return;
+  const i = Number(e.key) - 1;
+  if (people[i]) document.querySelectorAll('.pad')[i]?.click();
+  if (e.key === ' ') { e.preventDefault(); stopCurrent(); render(); }
+});
+setInterval(() => { if (current) render(); }, 1000);
+renderPeople(); render();
+</script>
+</body>
+</html>
